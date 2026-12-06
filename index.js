@@ -16,6 +16,8 @@ app.get('/', (req, res) => {
 });
 
 app.use('/api/auth', authRoutes);
+const productRoutes = require('./routes/productRoutes');
+app.use('/api/products', productRoutes);
 
 app.listen(PORT, () => {
   console.log(`Server running on http://localhost:${PORT}`);
