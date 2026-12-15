@@ -148,3 +148,17 @@ const getTransactions = async (req, res) => {
     res.status(500).json({ message: 'Gagal mengambil riwayat transaksi', error: err.message });
   }
 };
+
+const getTransactionById = async (req, res) => {
+  const { id } = req.params;
+
+  try {
+    const trxRes = await pool.query(
+      `SELECT t.*, u.nama AS nama_buyer, u.email AS email_buyer, u.no_hp AS no_hp_buyer, u.alamat AS alamat_buyer,
+              er.id_receipt, er.kode_struk, er.waktu_cetak
+       FROM transactions t
+       JOIN users u ON t.id_buyer = u.id_user
+       LEFT JOIN e_receipts er ON t.id_transaksi = er.id_transaksi
+       WHERE t.id_transaksi = $1`,
+      [id]
+    );
