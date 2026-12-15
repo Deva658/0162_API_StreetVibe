@@ -122,3 +122,29 @@ const getTransactions = async (req, res) => {
       const result = await pool.query(query, params);
       return res.json(result.rows);
     }
+
+    let query = `
+      SELECT DISTINCT t.*, u.nama AS nama_buyer, u.no_hp AS no_hp_buyer, u.alamat AS alamat_buyer,
+             er.kode_struk, er.waktu_cetak
+      FROM transactions t
+      JOIN transaction_details td ON t.id_transaksi = td.id_transaksi
+      JOIN products p ON td.id_produk = p.id_produk
+      JOIN users u ON t.id_buyer = u.id_user
+      LEFT JOIN e_receipts er ON t.id_transaksi = er.id_transaksi
+      WHERE p.id_seller = $1
+    `;
+    const params = [req.user.id_user];
+
+    if (status) {
+      params.push(status);
+      query += ` AND LOWER(t.status_transaksi) = LOWER($${params.length})`;
+    }
+
+    query += ' ORDER BY t.tanggal_transaksi DESC';
+
+    const result = await pool.query(query, params);
+    res.json(result.rows);
+  } catch (err) {
+    res.status(500).json({ message: 'Gagal mengambil riwayat transaksi', error: err.message });
+  }
+};
