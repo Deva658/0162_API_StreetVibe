@@ -246,3 +246,19 @@ const updateTransactionStatus = async (req, res) => {
       await client.query('ROLLBACK');
       return res.status(403).json({ message: 'Transaksi tidak ditemukan atau bukan pesanan produk Anda' });
     }
+
+    const previousStatus = ownershipRes.rows[0].status_transaksi;
+
+    if (status_transaksi === 'Dibatalkan' && previousStatus !== 'Dibatalkan') {
+      const detailsRes = await client.query(
+        'SELECT id_produk, jumlah FROM transaction_details WHERE id_transaksi = $1',
+        [id]
+      );
+
+      for (const item of detailsRes.rows) {
+        await client.query(
+          'UPDATE products SET stok = stok + $1 WHERE id_produk = $2',
+          [item.jumlah, item.id_produk]
+        );
+      }
+    }
