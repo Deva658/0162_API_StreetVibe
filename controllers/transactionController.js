@@ -75,3 +75,26 @@ const createTransaction = async (req, res) => {
       );
     }
 
+    const kodeStruk = `SV-${Date.now()}-${transaction.id_transaksi}`;
+    const receiptRes = await client.query(
+      `INSERT INTO e_receipts (id_transaksi, kode_struk)
+       VALUES ($1, $2)
+       RETURNING *`,
+      [transaction.id_transaksi, kodeStruk]
+    );
+
+    await client.query('COMMIT');
+
+    res.status(201).json({
+      message: 'Checkout berhasil, pesanan dan E-Receipt telah dibuat',
+      transaction,
+      items: validatedItems,
+      e_receipt: receiptRes.rows[0],
+    });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    res.status(400).json({ message: err.message || 'Gagal memproses transaksi' });
+  } finally {
+    client.release();
+  }
+};
