@@ -162,3 +162,20 @@ const getTransactionById = async (req, res) => {
        WHERE t.id_transaksi = $1`,
       [id]
     );
+
+    if (trxRes.rows.length === 0) {
+      return res.status(404).json({ message: 'Transaksi tidak ditemukan' });
+    }
+
+    const transaction = trxRes.rows[0];
+
+    const itemsRes = await pool.query(
+      `SELECT td.id_detail, td.id_produk, td.jumlah, td.subtotal,
+              p.nama_produk, p.ukuran, p.kondisi, p.harga AS harga_satuan, p.gambar_url,
+              p.id_seller, s.nama AS nama_seller
+       FROM transaction_details td
+       JOIN products p ON td.id_produk = p.id_produk
+       JOIN users s ON p.id_seller = s.id_user
+       WHERE td.id_transaksi = $1`,
+      [id]
+    );
