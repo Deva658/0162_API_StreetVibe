@@ -262,3 +262,11 @@ const updateTransactionStatus = async (req, res) => {
         );
       }
     }
+
+    const updateRes = await client.query(
+      `UPDATE transactions
+       SET status_transaksi = $1
+       WHERE id_transaksi = $2
+       RETURNING *`,
+      [status_transaksi, id]
+    );
