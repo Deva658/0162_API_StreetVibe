@@ -54,3 +54,9 @@ const createTransaction = async (req, res) => {
       });
     }
 
+    const trxRes = await client.query(
+      `INSERT INTO transactions (id_buyer, total_harga, metode_pembayaran, status_transaksi)
+       VALUES ($1, $2, $3, 'Pending')
+       RETURNING *`,
+      [req.user.id_user, totalHarga, metode_pembayaran]
+    );
