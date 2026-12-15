@@ -60,3 +60,18 @@ const createTransaction = async (req, res) => {
        RETURNING *`,
       [req.user.id_user, totalHarga, metode_pembayaran]
     );
+    const transaction = trxRes.rows[0];
+
+    for (const item of validatedItems) {
+      await client.query(
+        `INSERT INTO transaction_details (id_transaksi, id_produk, jumlah, subtotal)
+         VALUES ($1, $2, $3, $4)`,
+        [transaction.id_transaksi, item.id_produk, item.jumlah, item.subtotal]
+      );
+
+      await client.query(
+        'UPDATE products SET stok = stok - $1 WHERE id_produk = $2',
+        [item.jumlah, item.id_produk]
+      );
+    }
+
