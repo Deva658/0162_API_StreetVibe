@@ -179,3 +179,10 @@ const getTransactionById = async (req, res) => {
        WHERE td.id_transaksi = $1`,
       [id]
     );
+
+    const isBuyerOwner = transaction.id_buyer === req.user.id_user;
+    const isSellerInvolved = itemsRes.rows.some((item) => item.id_seller === req.user.id_user);
+
+    if (!isBuyerOwner && !isSellerInvolved) {
+      return res.status(403).json({ message: 'Anda tidak memiliki akses melihat detail transaksi ini' });
+    }
