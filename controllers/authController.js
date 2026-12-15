@@ -4,6 +4,7 @@ const pool = require('../config/db');
 
 const ACCESS_SECRET = process.env.JWT_SECRET;
 const REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || process.env.JWT_SECRET;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const generateAccessToken = (user) => {
   return jwt.sign(
@@ -28,7 +29,16 @@ const register = async (req, res) => {
     return res.status(400).json({ message: 'Nama, email, dan password wajib diisi' });
   }
 
-  const userRole = role === 'seller' ? 'seller' : 'buyer';
+  if (!EMAIL_REGEX.test(String(email).trim())) {
+    return res.status(400).json({ message: 'Format alamat email tidak valid' });
+  }
+
+  if (String(password).length < 8) {
+    return res.status(400).json({ message: 'Kata sandi minimal harus 8 karakter' });
+  }
+
+  const normalizedRole =
+    role && String(role).toLowerCase() === 'seller' ? 'seller' : 'buyer';
 
   try {
     const hashedPassword = await bcrypt.hash(String(password), 10);
@@ -36,7 +46,14 @@ const register = async (req, res) => {
       `INSERT INTO users (nama, email, password, no_hp, alamat, role)
        VALUES ($1, $2, $3, $4, $5, $6)
        RETURNING id_user, nama, email, no_hp, alamat, role`,
-      [nama, email, hashedPassword, no_hp || null, alamat || null, userRole]
+      [
+        nama.trim(),
+        String(email).trim().toLowerCase(),
+        hashedPassword,
+        no_hp || null,
+        alamat || null,
+        normalizedRole,
+      ]
     );
 
     res.status(201).json({
@@ -59,7 +76,10 @@ const login = async (req, res) => {
   }
 
   try {
-    const result = await pool.query('SELECT * FROM users WHERE email = $1', [email]);
+    const result = await pool.query(
+      'SELECT * FROM users WHERE LOWER(email) = LOWER($1)',
+      [String(email).trim()]
+    );
     if (result.rows.length === 0) {
       return res.status(401).json({ message: 'Email atau password salah' });
     }
@@ -143,31 +163,61 @@ const getProfile = async (req, res) => {
 };
 
 const updateProfile = async (req, res) => {
-  const { nama, no_hp, alamat } = req.body;
+  const { nama, no_hp, alamat, role } = req.body;
 
-  if (!nama || nama.trim() === '') {
+  if (nama !== undefined && nama.trim() === '') {
     return res.status(400).json({ message: 'Nama tidak boleh kosong' });
+  }
+
+  let nextRole = null;
+  if (role !== undefined) {
+    const normalized = String(role).toLowerCase();
+    if (!['buyer', 'seller'].includes(normalized)) {
+      return res.status(400).json({ message: 'Role harus bernilai buyer atau seller' });
+    }
+    nextRole = normalized;
   }
 
   try {
     const result = await pool.query(
       `UPDATE users
-       SET nama = $1,
+       SET nama = COALESCE($1, nama),
            no_hp = COALESCE($2, no_hp),
-           alamat = COALESCE($3, alamat)
-       WHERE id_user = $4
+           alamat = COALESCE($3, alamat),
+           role = COALESCE($4, role)
+       WHERE id_user = $5
        RETURNING id_user, nama, email, no_hp, alamat, role`,
-      [nama.trim(), no_hp ?? null, alamat ?? null, req.user.id_user]
+      [
+        nama ? nama.trim() : null,
+        no_hp ?? null,
+        alamat ?? null,
+        nextRole,
+        req.user.id_user,
+      ]
     );
 
     if (result.rows.length === 0) {
       return res.status(404).json({ message: 'User tidak ditemukan' });
     }
 
-    res.json({
+    const updatedUser = result.rows[0];
+    const responsePayload = {
       message: 'Profil berhasil diperbarui',
-      user: result.rows[0],
-    });
+      user: updatedUser,
+    };
+
+    if (nextRole && nextRole !== req.user.role) {
+      const accessToken = generateAccessToken(updatedUser);
+      const refreshToken = generateRefreshToken(updatedUser);
+      await pool.query(
+        'UPDATE users SET refresh_token = $1 WHERE id_user = $2',
+        [refreshToken, updatedUser.id_user]
+      );
+      responsePayload.accessToken = accessToken;
+      responsePayload.refreshToken = refreshToken;
+    }
+
+    res.json(responsePayload);
   } catch (err) {
     res.status(500).json({ message: 'Gagal memperbarui profil', error: err.message });
   }
