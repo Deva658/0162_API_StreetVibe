@@ -211,3 +211,18 @@ const getTransactionById = async (req, res) => {
     res.status(500).json({ message: 'Gagal mengambil detail transaksi', error: err.message });
   }
 };
+
+const updateTransactionStatus = async (req, res) => {
+  if (req.user.role !== 'seller') {
+    return res.status(403).json({ message: 'Hanya akun seller yang dapat mengubah status pesanan' });
+  }
+
+  const { id } = req.params;
+  const { status_transaksi } = req.body;
+  const allowedStatus = ['Pending', 'Dikemas', 'Dikirim', 'Selesai', 'Dibatalkan'];
+
+  if (!status_transaksi || !allowedStatus.includes(status_transaksi)) {
+    return res.status(400).json({
+      message: `Status tidak valid. Pilihan: ${allowedStatus.join(', ')}`,
+    });
+  }
