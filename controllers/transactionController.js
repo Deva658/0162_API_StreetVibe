@@ -5,11 +5,18 @@ const createTransaction = async (req, res) => {
     return res.status(403).json({ message: 'Hanya akun buyer yang dapat melakukan checkout' });
   }
 
-  const { metode_pembayaran, items } = req.body;
+  const { metode_pembayaran, alamat_pengiriman, kurir, items, id_produk } = req.body;
 
-  if (!metode_pembayaran || !Array.isArray(items) || items.length === 0) {
+  const normalizedItems =
+    Array.isArray(items) && items.length > 0
+      ? items
+      : id_produk
+        ? [{ id_produk, jumlah: 1 }]
+        : [];
+
+  if (!metode_pembayaran || !kurir || normalizedItems.length === 0) {
     return res.status(400).json({
-      message: 'Metode pembayaran dan daftar item belanja wajib diisi',
+      message: 'Metode pembayaran, opsi kurir, dan daftar produk wajib diisi',
     });
   }
 
@@ -18,17 +25,34 @@ const createTransaction = async (req, res) => {
   try {
     await client.query('BEGIN');
 
+    const buyerRes = await client.query(
+      'SELECT alamat FROM users WHERE id_user = $1',
+      [req.user.id_user]
+    );
+    const finalAddress =
+      (alamat_pengiriman && alamat_pengiriman.trim()) ||
+      (buyerRes.rows[0] && buyerRes.rows[0].alamat);
+
+    if (!finalAddress) {
+      throw new Error('Alamat pengiriman wajib diisi pada checkout atau profil akun');
+    }
+
     let totalHarga = 0;
     const validatedItems = [];
 
-    for (const item of items) {
+    for (const item of normalizedItems) {
       const qty = parseInt(item.jumlah, 10) || 1;
       if (!item.id_produk || qty <= 0) {
         throw new Error('ID produk dan jumlah item tidak valid');
       }
 
       const productRes = await client.query(
-        'SELECT id_produk, nama_produk, harga, stok FROM products WHERE id_produk = $1 FOR UPDATE',
+        `SELECT p.id_produk, p.id_seller, p.nama_produk, p.brand, p.ukuran, p.kondisi,
+                p.harga, p.stok, p.status, c.nama_kategori
+         FROM products p
+         JOIN categories c ON p.id_kategori = c.id_kategori
+         WHERE p.id_produk = $1
+         FOR UPDATE OF p`,
         [item.id_produk]
       );
 
@@ -38,8 +62,12 @@ const createTransaction = async (req, res) => {
 
       const product = productRes.rows[0];
 
-      if (product.stok < qty) {
-        throw new Error(`Stok "${product.nama_produk}" tidak mencukupi (sisa ${product.stok})`);
+      if (product.id_seller === req.user.id_user) {
+        throw new Error(`Anda tidak dapat membeli produk milik sendiri ("${product.nama_produk}")`);
+      }
+
+      if (product.status !== 'Tersedia' || product.stok < qty) {
+        throw new Error(`Produk "${product.nama_produk}" sudah terjual atau stok tidak mencukupi`);
       }
 
       const subtotal = Number(product.harga) * qty;
@@ -48,6 +76,10 @@ const createTransaction = async (req, res) => {
       validatedItems.push({
         id_produk: product.id_produk,
         nama_produk: product.nama_produk,
+        brand: product.brand,
+        nama_kategori: product.nama_kategori,
+        ukuran: product.ukuran,
+        kondisi: product.kondisi,
         harga_satuan: Number(product.harga),
         jumlah: qty,
         subtotal,
@@ -55,10 +87,18 @@ const createTransaction = async (req, res) => {
     }
 
     const trxRes = await client.query(
-      `INSERT INTO transactions (id_buyer, total_harga, metode_pembayaran, status_transaksi)
-       VALUES ($1, $2, $3, 'Pending')
+      `INSERT INTO transactions (
+         id_buyer, total_harga, metode_pembayaran, alamat_pengiriman, kurir, status_transaksi
+       )
+       VALUES ($1, $2, $3, $4, $5, 'Menunggu Pembayaran')
        RETURNING *`,
-      [req.user.id_user, totalHarga, metode_pembayaran]
+      [
+        req.user.id_user,
+        totalHarga,
+        metode_pembayaran.trim(),
+        finalAddress.trim(),
+        kurir.trim(),
+      ]
     );
     const transaction = trxRes.rows[0];
 
@@ -70,7 +110,10 @@ const createTransaction = async (req, res) => {
       );
 
       await client.query(
-        'UPDATE products SET stok = stok - $1 WHERE id_produk = $2',
+        `UPDATE products
+         SET stok = GREATEST(stok - $1, 0),
+             status = CASE WHEN (stok - $1) <= 0 THEN 'Terjual' ELSE 'Tersedia' END
+         WHERE id_produk = $2`,
         [item.jumlah, item.id_produk]
       );
     }
@@ -124,7 +167,7 @@ const getTransactions = async (req, res) => {
     }
 
     let query = `
-      SELECT DISTINCT t.*, u.nama AS nama_buyer, u.no_hp AS no_hp_buyer, u.alamat AS alamat_buyer,
+      SELECT DISTINCT t.*, u.nama AS nama_buyer, u.no_hp AS no_hp_buyer,
              er.kode_struk, er.waktu_cetak
       FROM transactions t
       JOIN transaction_details td ON t.id_transaksi = td.id_transaksi
@@ -154,7 +197,7 @@ const getTransactionById = async (req, res) => {
 
   try {
     const trxRes = await pool.query(
-      `SELECT t.*, u.nama AS nama_buyer, u.email AS email_buyer, u.no_hp AS no_hp_buyer, u.alamat AS alamat_buyer,
+      `SELECT t.*, u.nama AS nama_buyer, u.email AS email_buyer, u.no_hp AS no_hp_buyer,
               er.id_receipt, er.kode_struk, er.waktu_cetak
        FROM transactions t
        JOIN users u ON t.id_buyer = u.id_user
@@ -171,10 +214,11 @@ const getTransactionById = async (req, res) => {
 
     const itemsRes = await pool.query(
       `SELECT td.id_detail, td.id_produk, td.jumlah, td.subtotal,
-              p.nama_produk, p.ukuran, p.kondisi, p.harga AS harga_satuan, p.gambar_url,
-              p.id_seller, s.nama AS nama_seller
+              p.nama_produk, p.brand, p.ukuran, p.kondisi, p.harga AS harga_satuan,
+              p.gambar_url, p.id_seller, c.nama_kategori, s.nama AS nama_seller
        FROM transaction_details td
        JOIN products p ON td.id_produk = p.id_produk
+       JOIN categories c ON p.id_kategori = c.id_kategori
        JOIN users s ON p.id_seller = s.id_user
        WHERE td.id_transaksi = $1`,
       [id]
@@ -194,7 +238,9 @@ const getTransactionById = async (req, res) => {
         nama_buyer: transaction.nama_buyer,
         email_buyer: transaction.email_buyer,
         no_hp_buyer: transaction.no_hp_buyer,
-        alamat_buyer: transaction.alamat_buyer,
+        alamat_pengiriman: transaction.alamat_pengiriman,
+        kurir: transaction.kurir,
+        nomor_resi: transaction.nomor_resi,
         tanggal_transaksi: transaction.tanggal_transaksi,
         total_harga: transaction.total_harga,
         metode_pembayaran: transaction.metode_pembayaran,
@@ -213,13 +259,15 @@ const getTransactionById = async (req, res) => {
 };
 
 const updateTransactionStatus = async (req, res) => {
-  if (req.user.role !== 'seller') {
-    return res.status(403).json({ message: 'Hanya akun seller yang dapat mengubah status pesanan' });
-  }
-
   const { id } = req.params;
-  const { status_transaksi } = req.body;
-  const allowedStatus = ['Pending', 'Dikemas', 'Dikirim', 'Selesai', 'Dibatalkan'];
+  const { status_transaksi, nomor_resi } = req.body;
+  const allowedStatus = [
+    'Menunggu Pembayaran',
+    'Diproses Penjual',
+    'Dikirim',
+    'Selesai',
+    'Dibatalkan',
+  ];
 
   if (!status_transaksi || !allowedStatus.includes(status_transaksi)) {
     return res.status(400).json({
@@ -232,24 +280,59 @@ const updateTransactionStatus = async (req, res) => {
   try {
     await client.query('BEGIN');
 
-    const ownershipRes = await client.query(
-      `SELECT t.id_transaksi, t.status_transaksi
-       FROM transactions t
-       JOIN transaction_details td ON t.id_transaksi = td.id_transaksi
-       JOIN products p ON td.id_produk = p.id_produk
-       WHERE t.id_transaksi = $1 AND p.id_seller = $2
-       LIMIT 1`,
-      [id, req.user.id_user]
+    const trxRes = await client.query(
+      'SELECT * FROM transactions WHERE id_transaksi = $1 FOR UPDATE',
+      [id]
     );
 
-    if (ownershipRes.rows.length === 0) {
+    if (trxRes.rows.length === 0) {
       await client.query('ROLLBACK');
-      return res.status(403).json({ message: 'Transaksi tidak ditemukan atau bukan pesanan produk Anda' });
+      return res.status(404).json({ message: 'Transaksi tidak ditemukan' });
     }
 
-    const previousStatus = ownershipRes.rows[0].status_transaksi;
+    const currentTrx = trxRes.rows[0];
 
-    if (status_transaksi === 'Dibatalkan' && previousStatus !== 'Dibatalkan') {
+    if (req.user.role === 'seller') {
+      const ownershipRes = await client.query(
+        `SELECT 1
+         FROM transaction_details td
+         JOIN products p ON td.id_produk = p.id_produk
+         WHERE td.id_transaksi = $1 AND p.id_seller = $2
+         LIMIT 1`,
+        [id, req.user.id_user]
+      );
+
+      if (ownershipRes.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return res.status(403).json({ message: 'Anda tidak memiliki akses mengubah pesanan ini' });
+      }
+
+      if (status_transaksi === 'Dikirim' && (!nomor_resi || nomor_resi.trim() === '')) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({
+          message: 'Nomor resi pengiriman wajib diisi saat mengubah status menjadi Dikirim',
+        });
+      }
+    } else if (req.user.role === 'buyer') {
+      if (currentTrx.id_buyer !== req.user.id_user) {
+        await client.query('ROLLBACK');
+        return res.status(403).json({ message: 'Anda tidak memiliki akses mengubah pesanan ini' });
+      }
+
+      const buyerAllowed =
+        status_transaksi === 'Selesai' ||
+        (status_transaksi === 'Dibatalkan' && currentTrx.status_transaksi === 'Menunggu Pembayaran');
+
+      if (!buyerAllowed) {
+        await client.query('ROLLBACK');
+        return res.status(403).json({
+          message:
+            'Pembeli hanya dapat mengonfirmasi pesanan Selesai atau membatalkan pesanan yang masih Menunggu Pembayaran',
+        });
+      }
+    }
+
+    if (status_transaksi === 'Dibatalkan' && currentTrx.status_transaksi !== 'Dibatalkan') {
       const detailsRes = await client.query(
         'SELECT id_produk, jumlah FROM transaction_details WHERE id_transaksi = $1',
         [id]
@@ -257,18 +340,24 @@ const updateTransactionStatus = async (req, res) => {
 
       for (const item of detailsRes.rows) {
         await client.query(
-          'UPDATE products SET stok = stok + $1 WHERE id_produk = $2',
+          `UPDATE products
+           SET stok = stok + $1,
+               status = 'Tersedia'
+           WHERE id_produk = $2`,
           [item.jumlah, item.id_produk]
         );
       }
     }
 
+    const finalResi = nomor_resi ? nomor_resi.trim() : currentTrx.nomor_resi;
+
     const updateRes = await client.query(
       `UPDATE transactions
-       SET status_transaksi = $1
-       WHERE id_transaksi = $2
+       SET status_transaksi = $1,
+           nomor_resi = $2
+       WHERE id_transaksi = $3
        RETURNING *`,
-      [status_transaksi, id]
+      [status_transaksi, finalResi, id]
     );
 
     await client.query('COMMIT');
