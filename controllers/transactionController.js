@@ -270,3 +270,17 @@ const updateTransactionStatus = async (req, res) => {
        RETURNING *`,
       [status_transaksi, id]
     );
+
+    await client.query('COMMIT');
+
+    res.json({
+      message: `Status pesanan berhasil diubah menjadi ${status_transaksi}`,
+      transaction: updateRes.rows[0],
+    });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    res.status(500).json({ message: 'Gagal memperbarui status pesanan', error: err.message });
+  } finally {
+    client.release();
+  }
+};
