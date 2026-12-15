@@ -284,3 +284,10 @@ const updateTransactionStatus = async (req, res) => {
     client.release();
   }
 };
+
+module.exports = {
+  createTransaction,
+  getTransactions,
+  getTransactionById,
+  updateTransactionStatus,
+};
