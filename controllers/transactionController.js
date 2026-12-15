@@ -226,3 +226,23 @@ const updateTransactionStatus = async (req, res) => {
       message: `Status tidak valid. Pilihan: ${allowedStatus.join(', ')}`,
     });
   }
+
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+
+    const ownershipRes = await client.query(
+      `SELECT t.id_transaksi, t.status_transaksi
+       FROM transactions t
+       JOIN transaction_details td ON t.id_transaksi = td.id_transaksi
+       JOIN products p ON td.id_produk = p.id_produk
+       WHERE t.id_transaksi = $1 AND p.id_seller = $2
+       LIMIT 1`,
+      [id, req.user.id_user]
+    );
+
+    if (ownershipRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({ message: 'Transaksi tidak ditemukan atau bukan pesanan produk Anda' });
+    }
