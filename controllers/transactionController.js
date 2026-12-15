@@ -186,3 +186,28 @@ const getTransactionById = async (req, res) => {
     if (!isBuyerOwner && !isSellerInvolved) {
       return res.status(403).json({ message: 'Anda tidak memiliki akses melihat detail transaksi ini' });
     }
+
+    res.json({
+      transaction: {
+        id_transaksi: transaction.id_transaksi,
+        id_buyer: transaction.id_buyer,
+        nama_buyer: transaction.nama_buyer,
+        email_buyer: transaction.email_buyer,
+        no_hp_buyer: transaction.no_hp_buyer,
+        alamat_buyer: transaction.alamat_buyer,
+        tanggal_transaksi: transaction.tanggal_transaksi,
+        total_harga: transaction.total_harga,
+        metode_pembayaran: transaction.metode_pembayaran,
+        status_transaksi: transaction.status_transaksi,
+      },
+      items: itemsRes.rows,
+      e_receipt: {
+        id_receipt: transaction.id_receipt,
+        kode_struk: transaction.kode_struk,
+        waktu_cetak: transaction.waktu_cetak,
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ message: 'Gagal mengambil detail transaksi', error: err.message });
+  }
+};
