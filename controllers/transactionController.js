@@ -13,4 +13,44 @@ const createTransaction = async (req, res) => {
     });
   }
 
- 
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+
+    let totalHarga = 0;
+    const validatedItems = [];
+
+    for (const item of items) {
+      const qty = parseInt(item.jumlah, 10) || 1;
+      if (!item.id_produk || qty <= 0) {
+        throw new Error('ID produk dan jumlah item tidak valid');
+      }
+
+      const productRes = await client.query(
+        'SELECT id_produk, nama_produk, harga, stok FROM products WHERE id_produk = $1 FOR UPDATE',
+        [item.id_produk]
+      );
+
+      if (productRes.rows.length === 0) {
+        throw new Error(`Produk dengan ID ${item.id_produk} tidak ditemukan`);
+      }
+
+      const product = productRes.rows[0];
+
+      if (product.stok < qty) {
+        throw new Error(`Stok "${product.nama_produk}" tidak mencukupi (sisa ${product.stok})`);
+      }
+
+      const subtotal = Number(product.harga) * qty;
+      totalHarga += subtotal;
+
+      validatedItems.push({
+        id_produk: product.id_produk,
+        nama_produk: product.nama_produk,
+        harga_satuan: Number(product.harga),
+        jumlah: qty,
+        subtotal,
+      });
+    }
+
