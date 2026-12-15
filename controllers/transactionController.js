@@ -98,3 +98,27 @@ const createTransaction = async (req, res) => {
     client.release();
   }
 };
+
+const getTransactions = async (req, res) => {
+  const { status } = req.query;
+
+  try {
+    if (req.user.role === 'buyer') {
+      let query = `
+        SELECT t.*, er.kode_struk, er.waktu_cetak
+        FROM transactions t
+        LEFT JOIN e_receipts er ON t.id_transaksi = er.id_transaksi
+        WHERE t.id_buyer = $1
+      `;
+      const params = [req.user.id_user];
+
+      if (status) {
+        params.push(status);
+        query += ` AND LOWER(t.status_transaksi) = LOWER($${params.length})`;
+      }
+
+      query += ' ORDER BY t.tanggal_transaksi DESC';
+
+      const result = await pool.query(query, params);
+      return res.json(result.rows);
+    }
