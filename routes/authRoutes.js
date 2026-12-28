@@ -7,6 +7,8 @@ const {
   getProfile,
   updateProfile,
   logout,
+  searchSellers,
+  deleteAccount,
 } = require('../controllers/authController');
 const verifyToken = require('../middleware/authMiddleware');
 
@@ -16,5 +18,7 @@ router.post('/refresh', refreshAccessToken);
 router.get('/profile', verifyToken, getProfile);
 router.put('/profile', verifyToken, updateProfile);
 router.post('/logout', verifyToken, logout);
+router.get('/sellers', verifyToken, searchSellers);
+router.delete('/profile', verifyToken, deleteAccount);
 
 module.exports = router;
