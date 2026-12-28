@@ -5,6 +5,22 @@ const pool = require('../config/db');
 const ACCESS_SECRET = process.env.JWT_SECRET;
 const REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || process.env.JWT_SECRET;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const VALID_NAME_REGEX = /^[\p{L}][\p{L}\s.'-]*$/u;
+const MIN_NAME_LENGTH = 3;
+
+const validateFullName = (value) => {
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  if (!trimmed) {
+    return 'Nama lengkap wajib diisi';
+  }
+  if (!VALID_NAME_REGEX.test(trimmed)) {
+    return 'Nama lengkap hanya boleh berisi huruf (tanpa angka atau simbol)';
+  }
+  if (trimmed.length < MIN_NAME_LENGTH) {
+    return `Nama lengkap minimal ${MIN_NAME_LENGTH} karakter`;
+  }
+  return null;
+};
 
 const generateAccessToken = (user) => {
   return jwt.sign(
@@ -25,8 +41,13 @@ const generateRefreshToken = (user) => {
 const register = async (req, res) => {
   const { nama, email, password, no_hp, alamat, role } = req.body;
 
-  if (!nama || !email || !password) {
-    return res.status(400).json({ message: 'Nama, email, dan password wajib diisi' });
+  if (!nama || !email || !password || !no_hp || !alamat) {
+    return res.status(400).json({ message: 'Nama, email, password, nomor telepon, dan alamat wajib diisi' });
+  }
+
+  const nameErr = validateFullName(nama);
+  if (nameErr) {
+    return res.status(400).json({ message: nameErr });
   }
 
   if (!EMAIL_REGEX.test(String(email).trim())) {
@@ -43,15 +64,15 @@ const register = async (req, res) => {
   try {
     const hashedPassword = await bcrypt.hash(String(password), 10);
     const result = await pool.query(
-      `INSERT INTO users (nama, email, password, no_hp, alamat, role)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       RETURNING id_user, nama, email, no_hp, alamat, role`,
+      `INSERT INTO users (nama, email, password, no_telp, alamat, role)
+       VALUES ($1, $2, $3, $4, $5, INITCAP($6))
+       RETURNING id_user, nama, email, no_telp AS no_hp, alamat, LOWER(role) AS role`,
       [
         nama.trim(),
         String(email).trim().toLowerCase(),
         hashedPassword,
-        no_hp || null,
-        alamat || null,
+        no_hp,
+        alamat,
         normalizedRole,
       ]
     );
@@ -77,7 +98,7 @@ const login = async (req, res) => {
 
   try {
     const result = await pool.query(
-      'SELECT * FROM users WHERE LOWER(email) = LOWER($1)',
+      'SELECT id_user, nama, email, no_telp AS no_hp, alamat, LOWER(role) AS role, password FROM users WHERE LOWER(email) = LOWER($1)',
       [String(email).trim()]
     );
     if (result.rows.length === 0) {
@@ -127,7 +148,7 @@ const refreshAccessToken = async (req, res) => {
   try {
     const decoded = jwt.verify(refreshToken, REFRESH_SECRET);
     const result = await pool.query(
-      'SELECT id_user, role, refresh_token FROM users WHERE id_user = $1',
+      'SELECT id_user, LOWER(role) AS role, refresh_token FROM users WHERE id_user = $1',
       [decoded.id_user]
     );
 
@@ -150,7 +171,7 @@ const refreshAccessToken = async (req, res) => {
 const getProfile = async (req, res) => {
   try {
     const result = await pool.query(
-      'SELECT id_user, nama, email, no_hp, alamat, role FROM users WHERE id_user = $1',
+      'SELECT id_user, nama, email, no_telp AS no_hp, alamat, LOWER(role) AS role FROM users WHERE id_user = $1',
       [req.user.id_user]
     );
     if (result.rows.length === 0) {
@@ -165,8 +186,11 @@ const getProfile = async (req, res) => {
 const updateProfile = async (req, res) => {
   const { nama, no_hp, alamat, role } = req.body;
 
-  if (nama !== undefined && nama.trim() === '') {
-    return res.status(400).json({ message: 'Nama tidak boleh kosong' });
+  if (nama !== undefined) {
+    const nameErr = validateFullName(nama);
+    if (nameErr) {
+      return res.status(400).json({ message: nameErr });
+    }
   }
 
   let nextRole = null;
@@ -182,13 +206,13 @@ const updateProfile = async (req, res) => {
     const result = await pool.query(
       `UPDATE users
        SET nama = COALESCE($1, nama),
-           no_hp = COALESCE($2, no_hp),
-           alamat = COALESCE($3, alamat),
-           role = COALESCE($4, role)
+           no_telp = COALESCE(NULLIF($2, ''), no_telp),
+           alamat = COALESCE(NULLIF($3, ''), alamat),
+           role = COALESCE(INITCAP($4), role)
        WHERE id_user = $5
-       RETURNING id_user, nama, email, no_hp, alamat, role`,
+       RETURNING id_user, nama, email, no_telp AS no_hp, alamat, LOWER(role) AS role`,
       [
-        nama ? nama.trim() : null,
+        nama !== undefined ? nama.trim() : null,
         no_hp ?? null,
         alamat ?? null,
         nextRole,
@@ -235,7 +259,47 @@ const logout = async (req, res) => {
   }
 };
 
+const searchSellers = async (req, res) => {
+  try {
+    const result = await pool.query(
+      "SELECT nama, alamat FROM users WHERE role = 'Seller' AND nama ILIKE $1 ORDER BY nama LIMIT 20",
+      [`%${String(req.query.search || '').trim()}%`]
+    );
+    res.json(result.rows);
+  } catch (err) {
+    res.status(500).json({ message: 'Gagal mencari penjual', error: err.message });
+  }
+};
+
+const deleteAccount = async (req, res) => {
+  const id = req.user.id_user;
+  const MILIK = '(o.id_buyer = $1 OR o.id_product IN (SELECT id_product FROM products WHERE id_seller = $1))';
+  let client;
+  try {
+    client = await pool.connect();
+    await client.query('BEGIN');
+    const aktif = await client.query(
+      `SELECT 1 FROM orders o WHERE ${MILIK} AND o.order_status <> 'Dibatalkan' LIMIT 1`, [id]);
+    if (aktif.rowCount) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ message: 'Akun dengan riwayat transaksi tidak dapat dihapus' });
+    }
+    await client.query(`DELETE FROM orders o WHERE ${MILIK}`, [id]);
+    await client.query('DELETE FROM products WHERE id_seller = $1', [id]);
+    await client.query('DELETE FROM users WHERE id_user = $1', [id]);
+    await client.query('COMMIT');
+    res.json({ message: 'Akun berhasil dihapus' });
+  } catch (err) {
+    if (client) await client.query('ROLLBACK');
+    res.status(500).json({ message: 'Gagal menghapus akun', error: err.message });
+  } finally {
+    if (client) client.release();
+  }
+};
+
 module.exports = {
+  searchSellers,
+  deleteAccount,
   register,
   login,
   refreshAccessToken,
